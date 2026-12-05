@@ -70,6 +70,11 @@ jobs:
             TAG="${{ github.event.inputs.tag }}"
           elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
+          elif [ -n "$(git tag --points-at HEAD -l 'v*')" ]; then
+            # Commit already carries an explicit version tag; the tag-triggered run publishes that release.
+            echo "HEAD is tagged ($(git tag --points-at HEAD -l 'v*' | head -n 1)); skipping auto-increment release."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
           else
             LATEST_TAG=$(git tag -l "v*" --sort=-v:refname | head -n 1)
             if [ -z "$LATEST_TAG" ]; then
@@ -88,6 +93,7 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release & Upload Binaries
+        if: steps.meta.outputs.skip != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}

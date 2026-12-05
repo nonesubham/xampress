@@ -65,12 +65,14 @@ func cloneAction(srcProj, dstProj string) {
 			updated := reDb.ReplaceAllString(string(data), "DB_DATABASE="+dstDb)
 			_ = os.WriteFile(envPath, []byte(updated), 0644)
 		}
-		_ = utils.WriteProjectConfig(dstPath, utils.ProjectConfig{
-			Name:   dstFldr,
-			Type:   utils.ProjectTypeLaravel,
-			DbName: dstDb,
-		})
-		migCmd := exec.Command(cfg.PhpBin, filepath.Join(dstPath, "artisan"), "migrate", "--force")
+		srcCfg, _ := utils.ReadProjectConfig(srcPath)
+		dstCfg := utils.ProjectConfig{Name: dstFldr, Type: utils.ProjectTypeLaravel, DbName: dstDb}
+		if srcCfg != nil {
+			dstCfg.FrameworkVer = srcCfg.FrameworkVer
+		}
+		_ = utils.WriteProjectConfig(dstPath, dstCfg)
+		utils.UpdateLaravelAppURL(dstPath, fmt.Sprintf("http://%s.local", dstFldr))
+		migCmd := exec.Command(utils.LaravelPHPBin(srcCfg), filepath.Join(dstPath, "artisan"), "migrate", "--force")
 		migCmd.Dir = dstPath
 		_ = migCmd.Run()
 	} else {

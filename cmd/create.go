@@ -21,9 +21,9 @@ var (
 
 func init() {
 	createWP.Flags().StringVar(&createTypeFlag, "type", "", "Project type ('wordpress' or 'laravel')")
-	createWP.Flags().StringVar(&createVersionFlag, "version", "", "WordPress or Laravel framework version (e.g. 6.6 or 11.*)")
+	createWP.Flags().StringVar(&createVersionFlag, "version", "", "WordPress or Laravel framework version (e.g. 6.6, or 13 / 12 / 11.* for Laravel; default: latest)")
 	createWP.Flags().BoolVar(&createIsolateFlag, "isolate", false, "Isolate dedicated PHP, MySQL (for WordPress) or Composer (for Laravel) in project dir")
-	createWP.Flags().StringVar(&createPHPVerFlag, "php", "", "PHP version for isolated project (e.g. 8.3, 8.2, 8.1)")
+	createWP.Flags().StringVar(&createPHPVerFlag, "php", "", "PHP version for isolated project (e.g. 8.3, 8.2, 8.1; Laravel 13 needs 8.3)")
 	createWP.Flags().StringVar(&createMySQLVerFlag, "mysql", "", "MySQL/MariaDB version for isolated project (e.g. 8.0, 10.11, 10.6)")
 	createWP.Flags().StringVar(&createCompVerFlag, "composer", "", "Composer version for isolated Laravel project (e.g. latest, 2.7, 2.2)")
 	rootCmd.AddCommand(createWP)
@@ -64,7 +64,7 @@ var createWP = &cobra.Command{
 			if projType == utils.ProjectTypeWordPress {
 				utils.PrintScrn("WordPress version [leave blank for latest]: ", "white", 0, false)
 			} else {
-				utils.PrintScrn("Laravel version [leave blank for latest, or e.g. 11.*, 10.*]: ", "white", 0, false)
+				utils.PrintScrn(fmt.Sprintf("Laravel version [leave blank for latest (%d.x, PHP >= 8.3), or e.g. 12, 11.*]: ", utils.LatestLaravelMajor), "white", 0, false)
 			}
 			inpVer, _ := reader.ReadString('\n')
 			inpVer = strings.TrimSpace(inpVer)

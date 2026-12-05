@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -115,15 +116,104 @@ func EnsureComposerInstalled(cfg *Config) error {
 	return SaveConf(*cfg)
 }
 
+// Laravel release support matrix. Laravel 13 (March 2026) is the current major release.
+const (
+	LatestLaravelMajor = 13
+)
+
+// laravelMinPHP maps a Laravel major version to the minimum PHP (major.minor) it requires.
+var laravelMinPHP = map[int]string{
+	13: "8.3",
+	12: "8.2",
+	11: "8.2",
+	10: "8.1",
+}
+
+// NormalizeLaravelVersion turns user input into a Composer constraint for laravel/laravel.
+// "" / "latest" -> "^13.0", "13" -> "^13.0", "12.x" -> "^12.0"; anything else (e.g. "11.*", "^12.1", "12.0.3") is passed through.
+func NormalizeLaravelVersion(v string) string {
+	v = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "v"))
+	if v == "" || strings.EqualFold(v, "latest") {
+		return fmt.Sprintf("^%d.0", LatestLaravelMajor)
+	}
+	if m := regexp.MustCompile(`^(\d+)(?:\.x)?$`).FindStringSubmatch(v); m != nil {
+		return fmt.Sprintf("^%s.0", m[1])
+	}
+	return v
+}
+
+// LaravelMajorFromConstraint extracts the major version from a Composer constraint ("^12.0", "11.*", "13.1.2").
+func LaravelMajorFromConstraint(c string) int {
+	m := regexp.MustCompile(`(\d+)`).FindStringSubmatch(c)
+	if m == nil {
+		return 0
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// RequiredPHPForLaravel returns the minimum PHP version for the given Laravel constraint, or "" if unknown.
+func RequiredPHPForLaravel(constraint string) string {
+	return laravelMinPHP[LaravelMajorFromConstraint(constraint)]
+}
+
+// phpVersionAtLeast reports whether have (major.minor[.patch]) >= want (major.minor).
+func phpVersionAtLeast(have, want string) bool {
+	parse := func(s string) (int, int) {
+		parts := strings.SplitN(strings.TrimSpace(s), ".", 3)
+		maj, _ := strconv.Atoi(parts[0])
+		min := 0
+		if len(parts) > 1 {
+			min, _ = strconv.Atoi(parts[1])
+		}
+		return maj, min
+	}
+	hMaj, hMin := parse(have)
+	wMaj, wMin := parse(want)
+	if hMaj != wMaj {
+		return hMaj > wMaj
+	}
+	return hMin >= wMin
+}
+
+// detectPHPVersion returns "major.minor" of the given PHP binary.
+func detectPHPVersion(phpBin string) (string, error) {
+	out, err := exec.Command(phpBin, "-r", `echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;`).Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// runArtisanStep runs `php artisan <args>` inside sitePath, streaming output.
+func runArtisanStep(phpBin, sitePath string, args ...string) error {
+	cmd := exec.Command(phpBin, append([]string{filepath.Join(sitePath, "artisan")}, args...)...)
+	cmd.Dir = sitePath
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+
 // CreateLaravelProject creates a new Laravel project via Composer, configures .env, writes xampress.json, and runs initial migrations.
 func CreateLaravelProject(projName string) {
 	CreateLaravelProjectWithOptions(projName, "", "", "", false, nil)
 }
 
 // CreateLaravelProjectWithOptions creates Laravel with custom versions or isolated setup.
+//
+// Since Laravel 11 the skeleton's Composer `post-create-project-cmd` scripts default to SQLite and run
+// migrations immediately (which fails on PHP builds without pdo_sqlite). XamPress therefore installs with
+// `--no-scripts` and performs the equivalent steps itself against MySQL:
+// .env setup -> package:discover -> key:generate -> migrate.
 func CreateLaravelProjectWithOptions(projName string, laravelVer string, phpBin string, compBin string, isolate bool, pcfg *ProjectConfig) {
 	dbName, baseFldr := GenProj(projName)
-	if ProjExist(baseFldr) {
+	sitePath := SiteDir(baseFldr)
+
+	// With --isolate the project dir already exists (it holds .xampress/bin), so only treat a real project as a clash.
+	if !isolate && ProjExist(baseFldr) {
 		PrintScrn("'"+projName+"' project folder already exists, please use another name...\n", "red", 0, false)
 		os.Exit(1)
 	}
@@ -143,28 +233,57 @@ func CreateLaravelProjectWithOptions(projName string, laravelVer string, phpBin 
 		compBin = cfg.ComposerPath
 	}
 
-	sitePath := SiteDir(baseFldr)
-	pkgTarget := "laravel/laravel"
-	if laravelVer != "" {
-		pkgTarget = fmt.Sprintf("laravel/laravel:%s", laravelVer)
-		PrintScrn(fmt.Sprintf("Creating Laravel project '%s' (version %s) via Composer...\n", baseFldr, laravelVer), "cyan", 0, false)
-	} else {
-		PrintScrn(fmt.Sprintf("Creating Laravel project '%s' via Composer...\n", baseFldr), "cyan", 0, false)
+	constraint := NormalizeLaravelVersion(laravelVer)
+
+	// Fail fast with a clear message instead of a wall of Composer dependency errors.
+	if need := RequiredPHPForLaravel(constraint); need != "" {
+		if have, err := detectPHPVersion(phpBin); err == nil && !phpVersionAtLeast(have, need) {
+			PrintScrn(fmt.Sprintf("Laravel %s requires PHP >= %s, but the selected PHP is %s.\n", constraint, need, have), "red", 0, false)
+			PrintScrn("Hint: use `--isolate --php 8.3`, re-run `xampress setup` with PHP 8.3, or pick an older Laravel via `--version 12`.\n", "yellow", 0, false)
+			os.Exit(1)
+		}
 	}
 
-	composerCmd := exec.Command(phpBin, compBin, "create-project", pkgTarget, sitePath, "--prefer-dist")
+	PrintScrn(fmt.Sprintf("Creating Laravel project '%s' (laravel/laravel %s) via Composer...\n", baseFldr, constraint), "cyan", 0, false)
+
+	// Composer refuses to create-project into a non-empty dir; for isolated projects install into a temp dir and merge.
+	installPath := sitePath
+	if isolate {
+		installPath = filepath.Join(filepath.Dir(sitePath), "."+baseFldr+"-laravel-tmp")
+		_ = os.RemoveAll(installPath)
+	}
+	cleanup := func() {
+		if isolate {
+			_ = os.RemoveAll(installPath)
+		} else {
+			_ = os.RemoveAll(sitePath)
+		}
+	}
+
+	composerCmd := exec.Command(phpBin, compBin, "create-project", "laravel/laravel:"+constraint, installPath,
+		"--prefer-dist", "--no-interaction", "--no-scripts")
 	composerCmd.Stdout = os.Stdout
 	composerCmd.Stderr = os.Stderr
 	if err := composerCmd.Run(); err != nil {
-		_ = os.RemoveAll(sitePath)
+		cleanup()
 		Chk_error(err, "Error creating Laravel project via Composer")
 	}
+	if isolate {
+		if err := mergeDir(installPath, sitePath); err != nil {
+			cleanup()
+			Chk_error(err, "Failed to move Laravel files into isolated project directory: "+err.Error())
+		}
+		_ = os.RemoveAll(installPath)
+	}
+
+	// The skeleton ships an empty SQLite file for its default connection; XamPress uses MySQL instead.
+	_ = os.Remove(filepath.Join(sitePath, "database", "database.sqlite"))
 
 	PrintScrn("Creating '"+dbName+"' database for Laravel project...\n", "cyan", 0, false)
 	CreateDBase(dbName)
 
-	appURL := fmt.Sprintf("http://localhost:%d", cfg.ServerPort)
-	PrintScrn("Configuring Laravel .env and generating xampress.json...\n", "cyan", 0, false)
+	appURL := fmt.Sprintf("http://%s.local", baseFldr)
+	PrintScrn("Configuring Laravel .env for MySQL and generating xampress.json...\n", "cyan", 0, false)
 	if err := configureLaravelEnv(sitePath, TitleCase(projName), appURL, dbName, cfg); err != nil {
 		Chk_error(err, "Failed to configure Laravel .env: "+err.Error())
 	}
@@ -175,32 +294,63 @@ func CreateLaravelProjectWithOptions(projName string, laravelVer string, phpBin 
 	pcfg.Name = baseFldr
 	pcfg.Type = ProjectTypeLaravel
 	pcfg.DbName = dbName
-	if laravelVer != "" {
-		pcfg.FrameworkVer = laravelVer
-	}
+	pcfg.FrameworkVer = constraint
 	if err := WriteProjectConfig(sitePath, *pcfg); err != nil {
 		Chk_error(err, "Failed to write "+ProjectConfigFile+": "+err.Error())
 	}
 
-	// Run initial migrations
+	// Replaces the skipped `post-autoload-dump` / `post-create-project-cmd` Composer scripts.
+	PrintScrn("Discovering packages and generating application key...\n", "cyan", 0, false)
+	if err := runArtisanStep(phpBin, sitePath, "package:discover", "--ansi"); err != nil {
+		PrintScrn("Warning: `php artisan package:discover` failed: "+err.Error()+"\n", "yellow", 0, false)
+	}
+	if err := runArtisanStep(phpBin, sitePath, "key:generate", "--ansi", "--force"); err != nil {
+		PrintScrn("Warning: `php artisan key:generate` failed: "+err.Error()+"\n", "yellow", 0, false)
+	}
+
+	// Laravel 11+ stores sessions, cache and queue jobs in the database by default, so migrations are required.
 	PrintScrn("Running initial database migrations (`php artisan migrate`)...\n", "cyan", 0, false)
-	migCmd := exec.Command(phpBin, filepath.Join(sitePath, "artisan"), "migrate", "--force")
-	migCmd.Dir = sitePath
-	migCmd.Stdout = os.Stdout
-	migCmd.Stderr = os.Stderr
-	_ = migCmd.Run()
+	if err := runArtisanStep(phpBin, sitePath, "migrate", "--force", "--ansi"); err != nil {
+		PrintScrn("Warning: initial migrations failed ("+err.Error()+"). Run `xampress artisan --site "+baseFldr+" migrate` once MySQL is reachable.\n", "yellow", 0, false)
+	}
 
 	PrintScrn(fmt.Sprintf("\nLaravel project '%s' created successfully!\n", projName), "green", 0, false)
 	PrintScrn(fmt.Sprintf("  Project Directory : %s\n", sitePath), "white", 0, false)
 	PrintScrn(fmt.Sprintf("  Project Config    : %s\n", filepath.Join(sitePath, ProjectConfigFile)), "white", 0, false)
+	PrintScrn(fmt.Sprintf("  Laravel Version   : %s\n", constraint), "white", 0, false)
 	PrintScrn(fmt.Sprintf("  Database Name     : %s\n", dbName), "cyan", 0, false)
 	if isolate {
-		PrintScrn(fmt.Sprintf("  Isolated PHP       : %s\n", pcfg.PhpVersion), "magenta", 0, false)
-		PrintScrn(fmt.Sprintf("  Isolated Composer  : %s\n", pcfg.ComposerVersion), "magenta", 0, false)
+		PrintScrn(fmt.Sprintf("  Isolated PHP      : %s\n", pcfg.PhpVersion), "magenta", 0, false)
+		PrintScrn(fmt.Sprintf("  Isolated Composer : %s\n", pcfg.ComposerVersion), "magenta", 0, false)
 	}
 	PrintScrn(fmt.Sprintf("  Start Server      : xampress server start %s\n", baseFldr), "yellow", 0, false)
 	PrintScrn(fmt.Sprintf("  Run Artisan (CWD) : cd %s && xampress artisan <command>\n", sitePath), "yellow", 0, false)
 	PrintScrn(fmt.Sprintf("  Run Artisan       : xampress artisan --site %s <command>\n\n", baseFldr), "yellow", 0, false)
+}
+
+// mergeDir moves every entry of src into dst (dst may already exist).
+func mergeDir(src, dst string) error {
+	if err := os.MkdirAll(dst, 0755); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := os.Rename(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// LaravelPHPBin returns the PHP binary a Laravel project should use (isolated if configured).
+func LaravelPHPBin(pcfg *ProjectConfig) string {
+	if pcfg != nil && pcfg.Isolate && pcfg.PhpBin != "" {
+		return pcfg.PhpBin
+	}
+	return GetConf().PhpBin
 }
 
 func configureLaravelEnv(sitePath, appName, appURL, dbName string, cfg Config) error {
@@ -273,11 +423,7 @@ func RunArtisan(targetDir string, artisanArgs []string) {
 		PrintScrn("Warning: could not auto-start MySQL ("+err.Error()+")\n", "yellow", 0, false)
 	}
 
-	cfg := GetConf()
-	phpBin := cfg.PhpBin
-	if pcfg.Isolate && pcfg.PhpBin != "" {
-		phpBin = pcfg.PhpBin
-	}
+	phpBin := LaravelPHPBin(pcfg)
 
 	artisanFile := filepath.Join(targetDir, "artisan")
 	cmdArgs := append([]string{artisanFile}, artisanArgs...)

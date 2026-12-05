@@ -12,7 +12,7 @@ Unlike traditional setups that require installing and configuring XAMPP manually
 
 ## Features
 
-- **WordPress & Laravel Support**: Create either a **WordPress** site or a **Laravel** application interactively with `xampress create <name>`.
+- **WordPress & Laravel Support**: Create either a **WordPress** site or a **Laravel 13** application (the latest release, with Laravel 12/11/10 still selectable) interactively with `xampress create <name>`.
 - **WordPress Magic Login (`auth.php`)**: Instant passwordless admin login via `http://<project>.local/auth.php?project=<project>` or `xampress login <project>`—loads WordPress core (`wp-load.php`), creates the admin auth session via `wp_set_auth_cookie()`, and redirects straight to `/wp-admin`.
 - **Multi-Project `.local` Domains (Zero Nginx/Apache)**: Run multiple projects simultaneously—each project automatically gets its own `<project-name>.local` domain via a lightweight built-in Go mDNS responder (`UDP 5353`), HTTP reverse proxy, and hosts manager.
 - **Wrapped Laravel Artisan CLI (`xampress artisan`)**: Run `xampress artisan <command>` using XamPress's portable PHP runtime—automatically validates that the project directory contains a valid `xampress.json` (`"type": "laravel"`) and `artisan` script before executing.
@@ -25,7 +25,9 @@ Unlike traditional setups that require installing and configuring XAMPP manually
 
 ## Release Files
 
-Download the prebuilt binary for your operating system from **[Releases](https://github.com/nonesubham/xampress/releases/)**.
+Download the prebuilt binary for your operating system from **[Releases](https://github.com/nonesubham/xampress/releases/latest)**.
+
+Latest release: **[v0.3.0](https://github.com/nonesubham/xampress/releases/tag/v0.3.0)**, with Laravel 13 support.
 
 ---
 
@@ -87,8 +89,12 @@ xampress create my-project
 # Create WordPress with custom version
 xampress create my-blog --type wordpress --version 6.6
 
-# Create Laravel with custom version
-xampress create my-app --type laravel --version 11.*
+# Create Laravel (defaults to the latest major, Laravel 13)
+xampress create my-app --type laravel
+
+# Create Laravel with a specific major / constraint
+xampress create my-app --type laravel --version 12
+xampress create my-legacy-app --type laravel --version 11.*
 
 # Create an isolated project with dedicated PHP and MySQL/Composer inside project directory
 xampress create my-isolated-blog --type wordpress --isolate --php 8.2 --mysql 10.11
@@ -102,8 +108,18 @@ Select project type:
 Enter choice [1/2] (default: 1):
 ```
 - **WordPress (`1`)**: Downloads WordPress core via WP-CLI (with optional version), creates the MySQL database, configures `wp-config.php`, installs WordPress, and writes `xampress.json`.
-- **Laravel (`2`)**: Automatically downloads `composer.phar` (if not yet installed), scaffolds `laravel/laravel` (with optional version), creates the MySQL database, configures `.env`, writes `xampress.json` (`"type": "laravel"`), and runs initial migrations (`php artisan migrate`).
+- **Laravel (`2`)**: Automatically downloads `composer.phar` (if not yet installed), scaffolds `laravel/laravel` (defaults to `^13.0`), creates the MySQL database, switches the skeleton's default SQLite connection to MySQL in `.env`, runs `package:discover` and `key:generate`, writes `xampress.json` (`"type": "laravel"`), and runs initial migrations (`php artisan migrate`). Laravel 11+ stores sessions, cache and queue jobs in the database by default, so these tables are created for you.
 - **`--isolate`**: Downloads dedicated, project-specific portable PHP, MySQL (for WordPress on a dedicated port), and Composer (for Laravel) directly into `<project>/.xampress/bin/` so the project runs independently of the global XamPress runtimes. When `--isolate` is specified, choosing PHP, MySQL, and Composer versions is mandatory (prompts interactively or uses flags `--php`, `--mysql`, `--composer`).
+
+#### Laravel version & PHP compatibility
+| Laravel (`--version`) | Composer constraint | Minimum PHP |
+|---|---|---|
+| *(blank)* / `latest` / `13` | `^13.0` | 8.3 |
+| `12` | `^12.0` | 8.2 |
+| `11` / `11.*` | `^11.0` / `11.*` | 8.2 |
+| `10` | `^10.0` | 8.1 |
+
+XamPress checks the selected PHP binary before running Composer and stops with a hint if it is too old (for example Laravel 13 on PHP 8.2). Use the default PHP 8.3 runtime, `--isolate --php 8.3`, or pick an older Laravel major. Any other Composer constraint (e.g. `^12.1`) is passed through as-is.
 
 ### 2. Run Laravel Artisan Commands (`xampress artisan`)
 XamPress wraps Laravel's `artisan` CLI and **only executes if the target project directory is validated as a Laravel project via its `xampress.json` file**:
@@ -202,6 +218,7 @@ Every project created by XamPress contains a `xampress.json` metadata file in it
   "name": "my-project",
   "type": "laravel",
   "db_name": "my_project",
+  "framework_version": "^13.0",
   "created_at": "2026-10-20T22:05:00+05:30"
 }
 ```
@@ -228,6 +245,7 @@ In **Standalone Mode**, XamPress keeps everything neatly organized in your home 
 - [x] Standalone mode with portable PHP, MySQL, WP-CLI & Composer installer
 - [x] Built-in PHP server (`php -S`) per-site runner with `-n` (`0.0.0.0`) network flag
 - [x] Laravel project creation & validated `xampress artisan` wrapper
+- [x] Laravel 13 support with PHP compatibility checks and a MySQL-first install flow
 - [x] Existing project/site cloning (`xampress clone`)
 - [x] Version selection for PHP, MySQL & Composer during setup
 - [x] Dedicated project isolation (`--isolate`) with project-specific PHP, MySQL & Composer

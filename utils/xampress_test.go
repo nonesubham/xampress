@@ -199,3 +199,56 @@ func TestVersionNormalizationAndURLs(t *testing.T) {
 		t.Errorf("failed GetComposerDownloadURLForVersion: url=%s err=%v", compURL, err)
 	}
 }
+
+func TestLaravelVersionHelpers(t *testing.T) {
+	cases := map[string]string{
+		"":       "^13.0",
+		"latest": "^13.0",
+		"13":     "^13.0",
+		"v12":    "^12.0",
+		"11.x":   "^11.0",
+		"11.*":   "11.*",
+		"^12.1":  "^12.1",
+	}
+	for in, want := range cases {
+		if got := NormalizeLaravelVersion(in); got != want {
+			t.Errorf("NormalizeLaravelVersion(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	if got := RequiredPHPForLaravel("^13.0"); got != "8.3" {
+		t.Errorf("Laravel 13 should require PHP 8.3, got %q", got)
+	}
+	if got := RequiredPHPForLaravel("12.*"); got != "8.2" {
+		t.Errorf("Laravel 12 should require PHP 8.2, got %q", got)
+	}
+	if got := RequiredPHPForLaravel("^9.0"); got != "" {
+		t.Errorf("unknown Laravel major should return empty, got %q", got)
+	}
+
+	if !phpVersionAtLeast("8.3", "8.3") || !phpVersionAtLeast("8.4", "8.3") || phpVersionAtLeast("8.2", "8.3") || !phpVersionAtLeast("9.0", "8.3") {
+		t.Errorf("unexpected phpVersionAtLeast results")
+	}
+}
+
+func TestConfigureLaravelEnvForMySQL(t *testing.T) {
+	tmp := t.TempDir()
+	// Laravel 11+ style .env.example: SQLite default with commented-out MySQL keys
+	example := "APP_NAME=Laravel\nAPP_KEY=\nAPP_URL=http://localhost\n\nDB_CONNECTION=sqlite\n# DB_HOST=127.0.0.1\n# DB_PORT=3306\n# DB_DATABASE=laravel\n# DB_USERNAME=root\n# DB_PASSWORD=\n\nSESSION_DRIVER=database\n"
+	_ = os.WriteFile(filepath.Join(tmp, ".env.example"), []byte(example), 0644)
+
+	cfg := Config{Db_host: "127.0.0.1", Db_port: 3307, Db_user: "root", Db_pass: "secret"}
+	if err := configureLaravelEnv(tmp, "My App", "http://my-app.local", "my_app", cfg); err != nil {
+		t.Fatalf("configureLaravelEnv failed: %v", err)
+	}
+	data, _ := os.ReadFile(filepath.Join(tmp, ".env"))
+	env := string(data)
+	for _, want := range []string{"DB_CONNECTION=mysql", "DB_HOST=127.0.0.1", "DB_PORT=3307", "DB_DATABASE=my_app", "DB_USERNAME=root", "DB_PASSWORD=secret", "APP_URL=http://my-app.local", `APP_NAME="My App"`} {
+		if !strings.Contains(env, want+"\n") {
+			t.Errorf(".env missing %q:\n%s", want, env)
+		}
+	}
+	if strings.Contains(env, "DB_CONNECTION=sqlite") || strings.Contains(env, "# DB_") {
+		t.Errorf(".env still has SQLite/commented DB settings:\n%s", env)
+	}
+}
